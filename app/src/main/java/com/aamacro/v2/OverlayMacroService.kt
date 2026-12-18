@@ -63,8 +63,11 @@ class OverlayMacroService : Service() {
     private var hudStatusText: TextView? = null
     private var hudStatsText: TextView? = null
     private var hudDropText: TextView? = null
+    private var hudExtraRow: LinearLayout? = null
     private var btnPlayToggle: TextView? = null
     private var btnRecToggle: TextView? = null
+    private var btnCollapse: TextView? = null
+    private var hudCollapsed = false
     private val markerViews = mutableListOf<View>()
     private var joyView: View? = null
 
@@ -143,70 +146,84 @@ class OverlayMacroService : Service() {
     private fun createFloatingHud() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(18, 12, 18, 12)
+            setPadding(12, 8, 12, 8)
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#DD111827"))
-                cornerRadius = 22f
-                setStroke(2, Color.parseColor("#374151"))
+                setColor(Color.parseColor("#CC111827"))
+                cornerRadius = 16f
+                setStroke(1, Color.parseColor("#374151"))
             }
-        }
-
-        hudStatusText = TextView(this).apply {
-            text = "พร้อมใช้งาน (${profile.name})"
-            setTextColor(Color.parseColor("#E5E7EB"))
-            textSize = 11f
-        }
-        hudStatsText = TextView(this).apply {
-            text = formatStatsLine()
-            setTextColor(Color.parseColor("#4ADE80"))
-            textSize = 11f
-        }
-        hudDropText = TextView(this).apply {
-            text = formatDropLine()
-            setTextColor(Color.parseColor("#FBBF24"))
-            textSize = 10f
-        }
-        root.addView(hudStatusText)
-        root.addView(hudStatsText)
-        root.addView(hudDropText)
-
-        val btnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 8, 0, 0)
         }
 
         fun makeBtn(label: String, bgHex: String, onClick: () -> Unit): TextView {
             return TextView(this).apply {
                 text = label
                 setTextColor(Color.WHITE)
-                textSize = 12f
-                setPadding(16, 8, 16, 8)
+                textSize = 10f
+                setPadding(11, 5, 11, 5)
                 background = GradientDrawable().apply {
                     setColor(Color.parseColor(bgHex))
-                    cornerRadius = 14f
+                    cornerRadius = 10f
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(0, 0, 8, 0) }
+                ).apply { setMargins(0, 0, 5, 0) }
                 setOnClickListener { onClick() }
             }
         }
 
-        btnPlayToggle = makeBtn("▶ เล่น", "#16A34A") { togglePlay() }
-        btnRecToggle = makeBtn("🔴 อัด", "#EA580C") { toggleRecord() }
-        val btnAdd = makeBtn("＋ จุด", "#2563EB") { addNewMarker() }
+        // แถวบนแบบจิ๋ว: ปุ่มเล่น/หยุด + ปุ่มย่อ/ขยาย + สถิติย่อ
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        btnPlayToggle = makeBtn("▶", "#16A34A") { togglePlay() }
+        btnCollapse = makeBtn("➖", "#374151") { setHudCollapsed(!hudCollapsed) }
+        hudStatsText = TextView(this).apply {
+            text = formatStatsLine()
+            setTextColor(Color.parseColor("#4ADE80"))
+            textSize = 9.5f
+            setPadding(4, 0, 0, 0)
+        }
+        topRow.addView(btnPlayToggle)
+        topRow.addView(btnCollapse)
+        topRow.addView(hudStatsText)
+        root.addView(topRow)
+
+        // ส่วนรายละเอียดและปุ่มควบคุมเพิ่มเติม (ซ่อนได้เมื่อกดย่อ ➖ หรือตอนกดเริ่มเล่น)
+        val extra = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 4, 0, 0)
+        }
+        hudStatusText = TextView(this).apply {
+            text = "พร้อม (${profile.name})"
+            setTextColor(Color.parseColor("#E5E7EB"))
+            textSize = 9.5f
+        }
+        hudDropText = TextView(this).apply {
+            text = formatDropLine()
+            setTextColor(Color.parseColor("#FBBF24"))
+            textSize = 9f
+        }
+        extra.addView(hudStatusText)
+        extra.addView(hudDropText)
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 5, 0, 0)
+        }
+        btnRecToggle = makeBtn("🔴", "#EA580C") { toggleRecord() }
+        val btnAdd = makeBtn("＋", "#2563EB") { addNewMarker() }
         val btnJoy = makeBtn("🕹️", "#7C3AED") { toggleJoyMarker() }
         val btnTest = makeBtn("🔍", "#0891B2") { testOcrNow() }
         val btnHide = makeBtn("👁️", "#4B5563") { toggleMarkersVisibility() }
         val btnSave = makeBtn("💾", "#D97706") {
             MacroStorage.saveProfile(this, profile)
             MacroStorage.saveSettings(this, settings)
-            Toast.makeText(this, "บันทึก ${profile.name} (${profile.steps.size} จุด) แล้ว", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "บันทึก ${profile.name} (${profile.steps.size} จุด)", Toast.LENGTH_SHORT).show()
         }
         val btnClose = makeBtn("✖", "#DC2626") { stopSelf() }
 
-        btnRow.addView(btnPlayToggle)
         btnRow.addView(btnRecToggle)
         btnRow.addView(btnAdd)
         btnRow.addView(btnJoy)
@@ -214,12 +231,20 @@ class OverlayMacroService : Service() {
         btnRow.addView(btnHide)
         btnRow.addView(btnSave)
         btnRow.addView(btnClose)
-        root.addView(btnRow)
+        extra.addView(btnRow)
+        root.addView(extra)
+        hudExtraRow = extra
 
-        val params = overlayParams(24, 48)
+        val params = overlayParams(16, 20)
         makeDraggable(root, params)
         wm.addView(root, params)
         hudView = root
+    }
+
+    private fun setHudCollapsed(collapsed: Boolean) {
+        hudCollapsed = collapsed
+        hudExtraRow?.visibility = if (collapsed) View.GONE else View.VISIBLE
+        btnCollapse?.text = if (collapsed) "➕" else "➖"
     }
 
     private fun makeDraggable(view: View, params: WindowManager.LayoutParams, onMoved: ((Int, Int) -> Unit)? = null) {
@@ -422,7 +447,7 @@ class OverlayMacroService : Service() {
                 wm.addView(hud, hp)
             }
 
-            btnRecToggle?.text = "⏹ หยุดอัด"
+            btnRecToggle?.text = "⏹"
             (btnRecToggle?.background as? GradientDrawable)?.setColor(Color.parseColor("#DC2626"))
             setStatus("🔴 กำลังอัดสด... แตะวางตัวในเกมได้เลย!")
         } else {
@@ -430,9 +455,9 @@ class OverlayMacroService : Service() {
             recordOverlayView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
             recordOverlayView = null
             MacroStorage.saveProfile(this, profile)
-            btnRecToggle?.text = "🔴 อัด"
+            btnRecToggle?.text = "🔴"
             (btnRecToggle?.background as? GradientDrawable)?.setColor(Color.parseColor("#EA580C"))
-            setStatus("บันทึก ${profile.steps.size} จุดเรียบร้อย! กด ▶ เล่นได้เลย")
+            setStatus("บันทึก ${profile.steps.size} จุดแล้ว! กด ▶ ได้เลย")
             Toast.makeText(this, "อัดเสร็จแล้ว ${profile.steps.size} จุด!", Toast.LENGTH_SHORT).show()
         }
     }
@@ -443,8 +468,9 @@ class OverlayMacroService : Service() {
             isPlaying = false
             playJob?.cancel()
             playJob = null
-            btnPlayToggle?.text = "▶ เล่น"
+            btnPlayToggle?.text = "▶"
             (btnPlayToggle?.background as? GradientDrawable)?.setColor(Color.parseColor("#16A34A"))
+            setHudCollapsed(false)
             setStatus("หยุดทำงาน")
             return
         }
@@ -452,7 +478,7 @@ class OverlayMacroService : Service() {
             Toast.makeText(this, "กรุณาเปิดสิทธิ์ Accessibility ก่อนครับ", Toast.LENGTH_LONG).show()
             return
         }
-        // ซ่อนเป้าลอยตอนเล่นเพื่อไม่ให้บังหน้าจอเกมหรือ OCR
+        // ซ่อนเป้าลอยและย่อแถบ HUD เป็นแถบจิ๋วอัตโนมัติตอนเริ่มเล่น ไม่ให้บังจอเกม
         markersVisible = false
         for (v in markerViews) v.visibility = View.GONE
         joyView?.let {
@@ -463,8 +489,9 @@ class OverlayMacroService : Service() {
         MacroStorage.saveSettings(this, settings)
 
         isPlaying = true
-        btnPlayToggle?.text = "⏹ หยุด"
+        btnPlayToggle?.text = "⏹"
         (btnPlayToggle?.background as? GradientDrawable)?.setColor(Color.parseColor("#DC2626"))
+        setHudCollapsed(true)
         setStatus("กำลังฟาร์ม AFK...")
         playJob = scope.launch { runAfkLoop() }
     }
@@ -497,12 +524,21 @@ class OverlayMacroService : Service() {
         acc.performTap(x, y, 55L)
     }
 
+    /** จับภาพหน้าจอเกม (รองรับทั้ง MediaProjection และสลับไปใช้ Accessibility Screenshot บน Roblox อัตโนมัติ) */
+    private suspend fun grabScreen(): Bitmap? {
+        val mp = withContext(Dispatchers.Default) {
+            capture.captureBitmap()
+        }
+        if (mp != null) return mp
+        return MacroAccessibilityService.instance?.takeScreenshotBitmap()
+    }
+
     private fun testOcrNow() {
         scope.launch {
             setStatus("🔍 กำลังสแกนหน้าจอ...")
-            val bmp = withContext(Dispatchers.Default) { capture.captureBitmap() }
+            val bmp = grabScreen()
             if (bmp == null) {
-                setStatus("❌ จับภาพจอไม่ได้ (ลองกดเริ่มจากหน้าหลักใหม่)")
+                setStatus("❌ จับภาพจอไม่ได้ (ปิด-เปิดสิทธิ์ Accessibility ใหม่ 1 รอบ)")
                 return@launch
             }
             val words = ocr.recognizeWords(bmp)
@@ -534,7 +570,7 @@ class OverlayMacroService : Service() {
     }
 
     private suspend fun checkAndClickStart(): Boolean {
-        val bmp = withContext(Dispatchers.Default) { capture.captureBitmap() } ?: return false
+        val bmp = grabScreen() ?: return false
         return try {
             val words = ocr.recognizeWords(bmp)
             val yesPt = ocr.findColoredButton(bmp, words, "yes")
@@ -544,7 +580,7 @@ class OverlayMacroService : Service() {
                 val endWait = System.currentTimeMillis() + 4000L
                 while (System.currentTimeMillis() < endWait && isPlaying) {
                     delay(350L)
-                    val bmp2 = withContext(Dispatchers.Default) { capture.captureBitmap() } ?: continue
+                    val bmp2 = grabScreen() ?: continue
                     val w2 = ocr.recognizeWords(bmp2)
                     val startPt = ocr.findColoredButton(bmp2, w2, "start")
                     bmp2.recycle()
@@ -572,7 +608,7 @@ class OverlayMacroService : Service() {
 
     private suspend fun autoBuyTextureGum(): Boolean {
         if (!settings.useAutoBuyGum) return false
-        val bmp = withContext(Dispatchers.Default) { capture.captureBitmap() } ?: return false
+        val bmp = grabScreen() ?: return false
         val words = ocr.recognizeWords(bmp)
         val buyGum = words.firstOrNull {
             it.box.left < bmp.width * 0.30 && (it.text.lowercase().contains("gum") || it.text.lowercase().contains("buy"))
@@ -591,7 +627,7 @@ class OverlayMacroService : Service() {
         delay(950L)
 
         if (!openedViaBuyGum) {
-            val b2 = withContext(Dispatchers.Default) { capture.captureBitmap() }
+            val b2 = grabScreen()
             if (b2 != null) {
                 val w2 = ocr.recognizeWords(b2)
                 val upTab = w2.filter { it.text.lowercase().replace(Regex("[^a-z]"), "") == "upgrades" }
@@ -605,7 +641,7 @@ class OverlayMacroService : Service() {
         }
 
         // หาการ์ด Texture Gum ในพื้นที่ร้านค้ากลางจอ
-        val b3 = withContext(Dispatchers.Default) { capture.captureBitmap() } ?: return false
+        val b3 = grabScreen() ?: return false
         val w3 = ocr.recognizeWords(b3)
         val gumCard = w3.firstOrNull {
             it.box.centerX() in (b3.width * 0.22).toInt()..(b3.width * 0.80).toInt() &&
@@ -618,7 +654,7 @@ class OverlayMacroService : Service() {
             safeTap(gumCard.box.centerX().toFloat(), (gumCard.box.top - 45).coerceAtLeast(20).toFloat())
             delay(650L)
 
-            val b4 = withContext(Dispatchers.Default) { capture.captureBitmap() }
+            val b4 = grabScreen()
             if (b4 != null) {
                 val w4 = ocr.recognizeWords(b4)
                 val buyBtns = w4.filter {
@@ -656,7 +692,7 @@ class OverlayMacroService : Service() {
     }
 
     private suspend fun handleEndScreenIfVisible(): Boolean {
-        val bmp = withContext(Dispatchers.Default) { capture.captureBitmap() } ?: return false
+        val bmp = grabScreen() ?: return false
         val words = ocr.recognizeWords(bmp)
         val nextPt = ocr.findColoredButton(bmp, words, "next")
         val replayPt = ocr.findColoredButton(bmp, words, "replay")
@@ -677,7 +713,7 @@ class OverlayMacroService : Service() {
                         safeTap(hx, hy)
                         delay(600L)
                         if (i == 0 && !boughtTried && settings.useAutoBuyGum) {
-                            val checkBmp = withContext(Dispatchers.Default) { capture.captureBitmap() }
+                            val checkBmp = grabScreen()
                             val afterHp = checkBmp?.let { ocr.findHp(ocr.recognizeWords(it)) }
                             checkBmp?.recycle()
                             if (afterHp != null && afterHp.current <= hp.current) {
@@ -703,7 +739,7 @@ class OverlayMacroService : Service() {
             var dropShot: Bitmap? = null
             for (attempt in 0 until 5) {
                 if (!isPlaying) break
-                val b = withContext(Dispatchers.Default) { capture.captureBitmap() } ?: break
+                val b = grabScreen() ?: break
                 val w = ocr.recognizeWords(b)
                 val rep = ocr.findColoredButton(b, w, "replay")
                 if (rep != null) {
@@ -723,7 +759,7 @@ class OverlayMacroService : Service() {
             // 4) กด Replay
             val waitEnd = System.currentTimeMillis() + 3000L
             while (System.currentTimeMillis() < waitEnd && isPlaying) {
-                val b = withContext(Dispatchers.Default) { capture.captureBitmap() }
+                val b = grabScreen()
                 if (b != null) {
                     val w = ocr.recognizeWords(b)
                     val rep = ocr.findColoredButton(b, w, "replay")

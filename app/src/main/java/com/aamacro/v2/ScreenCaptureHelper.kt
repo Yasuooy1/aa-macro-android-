@@ -94,7 +94,15 @@ class ScreenCaptureHelper(private val context: Context) {
         if (mediaProjection == null) return null
         ensureDisplayMatchesScreen()
         val reader = imageReader ?: return null
-        val image = reader.acquireLatestImage()
+        var image = reader.acquireLatestImage()
+        if (image == null && lastFrame == null) {
+            // รอเฟรมแรกหลังเปิด/หมุนหน้าจอเข้าเกม Roblox (สูงสุด ~300ms)
+            for (i in 0 until 6) {
+                try { Thread.sleep(50L) } catch (_: Exception) { break }
+                image = reader.acquireLatestImage()
+                if (image != null) break
+            }
+        }
         if (image != null) {
             try {
                 val plane = image.planes[0]

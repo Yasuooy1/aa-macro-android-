@@ -2,7 +2,10 @@ package com.aamacro.v2
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.graphics.Bitmap
 import android.graphics.Path
+import android.os.Build
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
@@ -65,6 +68,60 @@ class MacroAccessibilityService : AccessibilityService() {
         }
         val holdStroke = dragStroke.continueStroke(holdPath, 0L, holdMs.coerceIn(120L, 2500L), false)
         return dispatchAsync(GestureDescription.Builder().addStroke(holdStroke).build())
+    }
+
+    @Volatile
+    private var lastShotBmp: Bitmap? = null
+    @Volatile
+    private var lastShotTime: Long = 0L
+
+    /** จับภาพหน้าจอจริง (รวมเกม Roblox แนวนอน) ผ่าน Accessibility API (Android 11+) */
+    suspend fun takeScreenshotBitmap(): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val cached = lastShotBmp
+        if (cached != null && !cached.isRecycled && (System.currentTimeMillis() - lastShotTime) < 450L) {
+            return cached.copy(Bitmap.Config.ARGB_8888, false)
+        }
+        return suspendCancellableCoroutine { cont ->
+            try {
+                takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    mainExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            val hb = screenshot.hardwareBuffer
+                            val cs = screenshot.colorSpace
+                            val soft = try {
+                                val hw = Bitmap.wrapHardwareBuffer(hb, cs)
+                                val copy = hw?.copy(Bitmap.Config.ARGB_8888, false)
+                                hw?.recycle()
+                                copy
+                            } catch (_: Exception) {
+                                null
+                            } finally {
+                                try { hb.close() } catch (_: Exception) {}
+                            }
+                            if (soft != null) {
+                                val old = lastShotBmp
+                                lastShotBmp = soft.copy(Bitmap.Config.ARGB_8888, false)
+                                lastShotTime = System.currentTimeMillis()
+                                if (old != null && !old.isRecycled) old.recycle()
+                            }
+                            if (cont.isActive) cont.resume(soft)
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            val fallback = lastShotBmp?.let {
+                                if (!it.isRecycled) it.copy(Bitmap.Config.ARGB_8888, false) else null
+                            }
+                            if (cont.isActive) cont.resume(fallback)
+                        }
+                    }
+                )
+            } catch (_: Exception) {
+                if (cont.isActive) cont.resume(null)
+            }
+        }
     }
 
     private suspend fun dispatchAsync(gesture: GestureDescription): Boolean =
