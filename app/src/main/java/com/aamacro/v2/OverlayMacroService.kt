@@ -332,9 +332,7 @@ class OverlayMacroService : Service() {
 
     private fun toggleMarkersVisibility() {
         markersVisible = !markersVisible
-        for (v in markerViews) {
-            v.visibility = if (markersVisible) View.VISIBLE else View.GONE
-        }
+        rebuildTargetMarkers()
     }
 
     private fun rebuildTargetMarkers() {
@@ -342,30 +340,36 @@ class OverlayMacroService : Service() {
             try { wm.removeView(v) } catch (_: Exception) {}
         }
         markerViews.clear()
+        // ถ้าซ่อนจุดอยู่ ไม่ต้องสร้างหน้าต่าง Overlay ทิ้งไว้ (ป้องกัน ColorOS/Android เด้งเมื่ออัดเกิน 10-15 จุด)
+        if (!markersVisible) return
         val size = 76
-        profile.steps.forEachIndexed { idx, step ->
-            val tv = TextView(this).apply {
-                text = "${idx + 1}"
-                setTextColor(Color.WHITE)
-                textSize = 14f
-                gravity = Gravity.CENTER
-                width = size
-                height = size
-                visibility = if (markersVisible) View.VISIBLE else View.GONE
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(Color.parseColor("#CC2563EB"))
-                    setStroke(3, Color.WHITE)
+        val maxVisual = 12
+        profile.steps.take(maxVisual).forEachIndexed { idx, step ->
+            try {
+                val tv = TextView(this).apply {
+                    text = "${idx + 1}"
+                    setTextColor(Color.WHITE)
+                    textSize = 14f
+                    gravity = Gravity.CENTER
+                    width = size
+                    height = size
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(Color.parseColor("#CC2563EB"))
+                        setStroke(3, Color.WHITE)
+                    }
+                    setOnClickListener { showEditStepDialog(idx) }
                 }
-                setOnClickListener { showEditStepDialog(idx) }
+                val p = overlayParams((step.x - size / 2).toInt(), (step.y - size / 2).toInt())
+                makeDraggable(tv, p) { nx, ny ->
+                    step.x = nx + size / 2f
+                    step.y = ny + size / 2f
+                }
+                wm.addView(tv, p)
+                markerViews.add(tv)
+            } catch (_: Exception) {
+                return
             }
-            val p = overlayParams((step.x - size / 2).toInt(), (step.y - size / 2).toInt())
-            makeDraggable(tv, p) { nx, ny ->
-                step.x = nx + size / 2f
-                step.y = ny + size / 2f
-            }
-            wm.addView(tv, p)
-            markerViews.add(tv)
         }
     }
 
@@ -473,10 +477,11 @@ class OverlayMacroService : Service() {
         }
         if (!isRecording) {
             isRecording = true
+            dismissEditPopup()
             profile.steps.clear()
             recordLastTime = System.currentTimeMillis()
             markersVisible = false
-            for (v in markerViews) v.visibility = View.GONE
+            rebuildTargetMarkers()
 
             // กางแผ่นใสทับหน้าจอเพื่อจับพิกัดนิ้ว แล้วส่งแตะทะลุลงเกม Roblox ให้ทันที
             val recParams = WindowManager.LayoutParams(
@@ -533,7 +538,8 @@ class OverlayMacroService : Service() {
             isRecording = false
             recordOverlayView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
             recordOverlayView = null
-            MacroStorage.saveProfile(this, profile)
+            try { MacroStorage.saveProfile(this, profile) } catch (_: Exception) {}
+            markersVisible = false
             rebuildTargetMarkers()
             btnRecToggle?.text = "🔴"
             (btnRecToggle?.background as? GradientDrawable)?.setColor(Color.parseColor("#EA580C"))
