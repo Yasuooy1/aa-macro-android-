@@ -842,19 +842,25 @@ class OverlayMacroService : Service() {
 
             setStatus("กด Next...")
             safeTapFromBmp(nextPt.x, nextPt.y, bw, bh)
-            delay(1500L)
+            delay(1800L)
 
-            // 3) สแกน Secret Drop ครบทุกป๊อปอัพ (1-5 ชิ้น) และคลิกรับของจนกว่า Replay จะขึ้น
+            // 3) สแกน Secret Drop ครบทุกป๊อปอัพ (1-5 ชิ้น) และถ้าเจอ Replay ให้กดทันที
             val secretDrops = mutableListOf<String>()
             var dropShot: Bitmap? = null
             for (attempt in 0 until 5) {
                 if (!isPlaying) break
                 val b = grabScreen() ?: break
+                val rbw = b.width
+                val rbh = b.height
                 val w = ocr.recognizeWords(b)
                 val rep = ocr.findColoredButton(b, w, "replay")
                 if (rep != null) {
                     b.recycle()
-                    break
+                    recordRoundAndNotify(rewards, secretDrops, dropShot)
+                    dropShot?.recycle()
+                    setStatus("กด Replay!")
+                    safeTapFromBmp(rep.x, rep.y, rbw, rbh)
+                    return true
                 }
                 val found = ocr.detectSecretDrops(b, w)
                 if (found.isNotEmpty()) {
@@ -863,7 +869,7 @@ class OverlayMacroService : Service() {
                 }
                 b.recycle()
                 safeTapFromBmp(nextPt.x, (nextPt.y - bh * 0.10f).coerceAtLeast(30f), bw, bh)
-                delay(500L)
+                delay(550L)
             }
 
             // 4) กด Replay

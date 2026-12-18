@@ -87,11 +87,17 @@ class MacroAccessibilityService : AccessibilityService() {
                                 val copy = hw?.copy(Bitmap.Config.ARGB_8888, false)
                                 hw?.recycle()
                                 if (copy != null) {
-                                    val w = (copy.width / 2).coerceAtLeast(360)
-                                    val h = (copy.height / 2).coerceAtLeast(360)
-                                    val small = Bitmap.createScaledBitmap(copy, w, h, true)
-                                    if (small !== copy) copy.recycle()
-                                    small
+                                    val shortSide = minOf(copy.width, copy.height)
+                                    if (shortSide > 720) {
+                                        val s = 720f / shortSide.toFloat()
+                                        val w = (copy.width * s).toInt().coerceAtLeast(360)
+                                        val h = (copy.height * s).toInt().coerceAtLeast(360)
+                                        val small = Bitmap.createScaledBitmap(copy, w, h, true)
+                                        if (small !== copy) copy.recycle()
+                                        small
+                                    } else {
+                                        copy
+                                    }
                                 } else {
                                     null
                                 }

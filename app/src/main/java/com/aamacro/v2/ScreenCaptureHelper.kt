@@ -61,9 +61,11 @@ class ScreenCaptureHelper(private val context: Context) {
         val curD = metrics.densityDpi
         screenWidth = curW
         screenHeight = curH
-        // ลดขนาดภาพลง 50% (ประหยัด RAM และ GPU ลง 4 เท่า ลดอาการ Android เคลียร์แอปเด้งตอนเล่น Roblox)
-        val capW = (curW / 2).coerceAtLeast(360)
-        val capH = (curH / 2).coerceAtLeast(360)
+        // คงความคมชัดขั้นต่ำด้านสั้น ~720px (เช่น OPPO A56 1600x720 คงไว้เต็มชัดให้ OCR อ่านปุ่ม Replay ได้เป๊ะ; จอ 1080p/1440p ย่อลงเหลือ ~720p ประหยัด RAM)
+        val shortSide = minOf(curW, curH)
+        val scale = if (shortSide > 720) 720f / shortSide.toFloat() else 1f
+        val capW = (curW * scale).toInt().coerceAtLeast(360)
+        val capH = (curH * scale).toInt().coerceAtLeast(360)
 
         if (capW == width && capH == height && virtualDisplay != null && imageReader != null) {
             return
@@ -71,7 +73,7 @@ class ScreenCaptureHelper(private val context: Context) {
 
         width = capW
         height = capH
-        density = (curD / 2).coerceAtLeast(120)
+        density = (curD * scale).toInt().coerceAtLeast(120)
 
         val oldReader = imageReader
         val newReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
