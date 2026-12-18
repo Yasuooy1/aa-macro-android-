@@ -926,6 +926,7 @@ class OverlayMacroService : Service() {
 
     private suspend fun runAfkLoop() {
         var justReplayed = false
+        var macroDoneThisRound = false
         while (scope.isActive && isPlaying) {
             try {
                 if (justReplayed) {
@@ -939,44 +940,51 @@ class OverlayMacroService : Service() {
                         delay(550L)
                     }
                     justReplayed = false
-                } else {
+                    macroDoneThisRound = false
+                } else if (!macroDoneThisRound) {
                     if (handleEndScreenIfVisible()) {
                         justReplayed = true
+                        macroDoneThisRound = false
                         continue
                     }
                     checkAndClickStart()
                 }
 
-                var replayedEarly = false
-                var lastCheck = System.currentTimeMillis()
-                for ((idx, step) in profile.steps.withIndex()) {
-                    if (!isPlaying) break
-                    val waitEnd = System.currentTimeMillis() + step.delayMs
-                    while (System.currentTimeMillis() < waitEnd && isPlaying) {
-                        if (System.currentTimeMillis() - lastCheck >= 4000L) {
-                            lastCheck = System.currentTimeMillis()
-                            if (handleEndScreenIfVisible()) {
-                                replayedEarly = true
-                                break
+                if (!macroDoneThisRound) {
+                    var replayedEarly = false
+                    var lastCheck = System.currentTimeMillis()
+                    for ((idx, step) in profile.steps.withIndex()) {
+                        if (!isPlaying) break
+                        val waitEnd = System.currentTimeMillis() + step.delayMs
+                        while (System.currentTimeMillis() < waitEnd && isPlaying) {
+                            if (System.currentTimeMillis() - lastCheck >= 4000L) {
+                                lastCheck = System.currentTimeMillis()
+                                if (handleEndScreenIfVisible()) {
+                                    replayedEarly = true
+                                    break
+                                }
                             }
+                            delay(120L)
                         }
-                        delay(120L)
+                        if (replayedEarly || !isPlaying) break
+                        setStatus("AFK (จุด ${idx + 1}/${profile.steps.size})")
+                        safeTap(step.x, step.y)
                     }
-                    if (replayedEarly || !isPlaying) break
-                    setStatus("AFK (จุด ${idx + 1}/${profile.steps.size})")
-                    safeTap(step.x, step.y)
+
+                    if (replayedEarly) {
+                        justReplayed = true
+                        macroDoneThisRound = false
+                        continue
+                    }
+                    macroDoneThisRound = true
                 }
 
-                if (replayedEarly) {
-                    justReplayed = true
-                    continue
-                }
-
-                // เล่นครบ 1 รอบแล้ว รอจนกว่าจะจบด่านและกด Replay จริง (ไม่วนซ้ำกลางด่าน)
+                // เล่นครบ 1 รอบแล้ว รอจนกว่าจะจบด่านและกด Replay จริง (แม้เกิดเออเร่อกู้คืนก็จะไม่วนซ้ำกลางด่านเด็ดขาด)
                 setStatus("เล่นครบแล้ว — รอจบด่าน / กด Replay...")
                 while (isPlaying) {
                     if (handleEndScreenIfVisible()) {
                         justReplayed = true
+                        macroDoneThisRound = false
                         break
                     }
                     delay(2000L)
