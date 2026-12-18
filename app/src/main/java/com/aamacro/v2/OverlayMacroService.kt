@@ -70,6 +70,7 @@ class OverlayMacroService : Service() {
     private var hudCollapsed = false
     private val markerViews = mutableListOf<View>()
     private var joyView: View? = null
+    private var editPopupView: View? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -358,29 +359,97 @@ class OverlayMacroService : Service() {
         }
     }
 
+    private fun dismissEditPopup() {
+        editPopupView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+        editPopupView = null
+    }
+
     private fun showEditStepDialog(index: Int) {
         if (index !in profile.steps.indices) return
-        val step = profile.steps[index]
-        val input = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_NUMBER
-            setText(step.delayMs.toString())
-        }
-        val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("จุดที่ ${index + 1} — เวลารอก่อนแตะ (ms)")
-            .setView(input)
-            .setPositiveButton("บันทึก") { _, _ ->
-                step.delayMs = input.text.toString().toLongOrNull()?.coerceAtLeast(250L) ?: 900L
-                MacroStorage.saveProfile(this, profile)
+        dismissEditPopup()
+        try {
+            val step = profile.steps[index]
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(20, 16, 20, 16)
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#EE111827"))
+                    cornerRadius = 18f
+                    setStroke(2, Color.parseColor("#60A5FA"))
+                }
             }
-            .setNegativeButton("ลบจุดนี้") { _, _ ->
-                profile.steps.removeAt(index)
-                MacroStorage.saveProfile(this, profile)
+            val titleTv = TextView(this).apply {
+                text = "จุดที่ ${index + 1} | เวลารอ: ${step.delayMs} ms"
+                setTextColor(Color.WHITE)
+                textSize = 12f
+                setPadding(0, 0, 0, 10)
+            }
+            card.addView(titleTv)
+
+            fun popBtn(label: String, bgHex: String, onClick: () -> Unit): TextView {
+                return TextView(this).apply {
+                    text = label
+                    setTextColor(Color.WHITE)
+                    textSize = 11f
+                    setPadding(14, 8, 14, 8)
+                    background = GradientDrawable().apply {
+                        setColor(Color.parseColor(bgHex))
+                        cornerRadius = 10f
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { setMargins(0, 0, 8, 0) }
+                    setOnClickListener { onClick() }
+                }
+            }
+
+            val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            row1.addView(popBtn("-200ms", "#374151") {
+                if (index in profile.steps.indices) {
+                    profile.steps[index].delayMs = (profile.steps[index].delayMs - 200L).coerceAtLeast(250L)
+                    titleTv.text = "จุดที่ ${index + 1} | เวลารอ: ${profile.steps[index].delayMs} ms"
+                    MacroStorage.saveProfile(this, profile)
+                }
+            })
+            row1.addView(popBtn("+200ms", "#374151") {
+                if (index in profile.steps.indices) {
+                    profile.steps[index].delayMs = (profile.steps[index].delayMs + 200L).coerceAtMost(30000L)
+                    titleTv.text = "จุดที่ ${index + 1} | เวลารอ: ${profile.steps[index].delayMs} ms"
+                    MacroStorage.saveProfile(this, profile)
+                }
+            })
+            card.addView(row1)
+
+            val row2 = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, 10, 0, 0)
+            }
+            row2.addView(popBtn("🗑️ ลบจุดนี้", "#DC2626") {
+                if (index in profile.steps.indices) {
+                    profile.steps.removeAt(index)
+                    MacroStorage.saveProfile(this, profile)
+                }
+                dismissEditPopup()
                 rebuildTargetMarkers()
-            }
-            .setNeutralButton("ยกเลิก", null)
-            .create()
-        dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
-        dialog.show()
+                setStatus("ลบจุดแล้ว (เหลือ ${profile.steps.size} จุด)")
+            })
+            row2.addView(popBtn("🧹 ล้างทั้งหมด", "#991B1B") {
+                profile.steps.clear()
+                MacroStorage.saveProfile(this, profile)
+                dismissEditPopup()
+                rebuildTargetMarkers()
+                setStatus("ล้างจุดทั้งหมดแล้ว")
+            })
+            row2.addView(popBtn("✖ ปิด", "#4B5563") { dismissEditPopup() })
+            card.addView(row2)
+
+            val p = overlayParams(120, 140)
+            wm.addView(card, p)
+            editPopupView = card
+        } catch (_: Exception) {
+            dismissEditPopup()
+        }
     }
 
     private fun toggleRecord() {
@@ -455,6 +524,7 @@ class OverlayMacroService : Service() {
             recordOverlayView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
             recordOverlayView = null
             MacroStorage.saveProfile(this, profile)
+            rebuildTargetMarkers()
             btnRecToggle?.text = "🔴"
             (btnRecToggle?.background as? GradientDrawable)?.setColor(Color.parseColor("#EA580C"))
             setStatus("บันทึก ${profile.steps.size} จุดแล้ว! กด ▶ ได้เลย")
@@ -872,6 +942,7 @@ class OverlayMacroService : Service() {
         scope.cancel()
         capture.stop()
         ocr.close()
+        dismissEditPopup()
         recordOverlayView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
         hudView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
         joyView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
