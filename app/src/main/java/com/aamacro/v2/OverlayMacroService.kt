@@ -23,6 +23,8 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -49,7 +51,10 @@ class OverlayMacroService : Service() {
     private lateinit var settings: MacroSettings
     private lateinit var profile: MacroProfile
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val errorHandler = CoroutineExceptionHandler { _, e ->
+        setStatus("⚠️ พักระบบชั่วคราว (${e.javaClass.simpleName})")
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + errorHandler)
     private var playJob: Job? = null
     private var isPlaying = false
     private var isRecording = false
@@ -100,7 +105,7 @@ class OverlayMacroService : Service() {
             intent?.getParcelableExtra(EXTRA_RESULT_DATA)
         }
         if (resultCode != -1 && resultData != null) {
-            capture.start(resultCode, resultData)
+            try { capture.start(resultCode, resultData) } catch (_: Exception) {}
         }
 
         if (hudView == null) {
@@ -109,7 +114,7 @@ class OverlayMacroService : Service() {
         } else {
             updateHudStats()
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun startForegroundNotification() {
@@ -123,10 +128,14 @@ class OverlayMacroService : Service() {
             .setContentText("แถบลอยมาโครกำลังทำงาน")
             .setSmallIcon(android.R.drawable.ic_media_play)
             .build()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(101, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
-        } else {
-            startForeground(101, notif)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(101, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+            } else {
+                startForeground(101, notif)
+            }
+        } catch (_: Exception) {
+            try { startForeground(101, notif) } catch (_: Exception) {}
         }
     }
 
@@ -879,58 +888,65 @@ class OverlayMacroService : Service() {
     private suspend fun runAfkLoop() {
         var justReplayed = false
         while (scope.isActive && isPlaying) {
-            if (justReplayed) {
-                delay(settings.loopDelaySec.coerceAtLeast(1) * 1000L)
-                if (!isPlaying) break
-                walkBackwardJoystick()
-                setStatus("รอกด Yes / Start รอบใหม่...")
-                val startLimit = System.currentTimeMillis() + 60_000L
-                while (System.currentTimeMillis() < startLimit && isPlaying) {
-                    if (checkAndClickStart()) break
-                    delay(450L)
+            try {
+                if (justReplayed) {
+                    delay(settings.loopDelaySec.coerceAtLeast(1) * 1000L)
+                    if (!isPlaying) break
+                    walkBackwardJoystick()
+                    setStatus("รอกด Yes / Start รอบใหม่...")
+                    val startLimit = System.currentTimeMillis() + 60_000L
+                    while (System.currentTimeMillis() < startLimit && isPlaying) {
+                        if (checkAndClickStart()) break
+                        delay(550L)
+                    }
+                    justReplayed = false
+                } else {
+                    if (handleEndScreenIfVisible()) {
+                        justReplayed = true
+                        continue
+                    }
+                    checkAndClickStart()
                 }
-                justReplayed = false
-            } else {
-                if (handleEndScreenIfVisible()) {
+
+                var replayedEarly = false
+                var lastCheck = System.currentTimeMillis()
+                for ((idx, step) in profile.steps.withIndex()) {
+                    if (!isPlaying) break
+                    val waitEnd = System.currentTimeMillis() + step.delayMs
+                    while (System.currentTimeMillis() < waitEnd && isPlaying) {
+                        if (System.currentTimeMillis() - lastCheck >= 2500L) {
+                            lastCheck = System.currentTimeMillis()
+                            if (handleEndScreenIfVisible()) {
+                                replayedEarly = true
+                                break
+                            }
+                        }
+                        delay(100L)
+                    }
+                    if (replayedEarly || !isPlaying) break
+                    setStatus("AFK (จุด ${idx + 1}/${profile.steps.size})")
+                    safeTap(step.x, step.y)
+                }
+
+                if (replayedEarly) {
                     justReplayed = true
                     continue
                 }
-                checkAndClickStart()
-            }
 
-            var replayedEarly = false
-            var lastCheck = System.currentTimeMillis()
-            for ((idx, step) in profile.steps.withIndex()) {
-                if (!isPlaying) break
-                val waitEnd = System.currentTimeMillis() + step.delayMs
-                while (System.currentTimeMillis() < waitEnd && isPlaying) {
-                    if (System.currentTimeMillis() - lastCheck >= 1600L) {
-                        lastCheck = System.currentTimeMillis()
-                        if (handleEndScreenIfVisible()) {
-                            replayedEarly = true
-                            break
-                        }
+                // เล่นครบ 1 รอบแล้ว รอจนกว่าจะจบด่านและกด Replay จริง (ไม่วนซ้ำกลางด่าน)
+                setStatus("เล่นครบแล้ว — รอจบด่าน / กด Replay...")
+                while (isPlaying) {
+                    if (handleEndScreenIfVisible()) {
+                        justReplayed = true
+                        break
                     }
-                    delay(80L)
+                    delay(1200L)
                 }
-                if (replayedEarly || !isPlaying) break
-                setStatus("AFK (จุด ${idx + 1}/${profile.steps.size})")
-                safeTap(step.x, step.y)
-            }
-
-            if (replayedEarly) {
-                justReplayed = true
-                continue
-            }
-
-            // เล่นครบ 1 รอบแล้ว รอจนกว่าจะจบด่านและกด Replay จริง (ไม่วนซ้ำกลางด่าน)
-            setStatus("เล่นครบแล้ว — รอจบด่าน / กด Replay...")
-            while (isPlaying) {
-                if (handleEndScreenIfVisible()) {
-                    justReplayed = true
-                    break
-                }
-                delay(700L)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                setStatus("⚠️ กู้คืนอัตโนมัติ (${e.javaClass.simpleName})")
+                delay(1500L)
             }
         }
     }
