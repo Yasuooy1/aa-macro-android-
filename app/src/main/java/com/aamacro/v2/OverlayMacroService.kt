@@ -52,15 +52,19 @@ class OverlayMacroService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var playJob: Job? = null
     private var isPlaying = false
+    private var isRecording = false
+    private var recordLastTime = 0L
     private var markersVisible = true
     private var lastTapTime = 0L
 
     // Overlay views
     private var hudView: View? = null
+    private var recordOverlayView: View? = null
     private var hudStatusText: TextView? = null
     private var hudStatsText: TextView? = null
     private var hudDropText: TextView? = null
     private var btnPlayToggle: TextView? = null
+    private var btnRecToggle: TextView? = null
     private val markerViews = mutableListOf<View>()
     private var joyView: View? = null
 
@@ -190,8 +194,10 @@ class OverlayMacroService : Service() {
         }
 
         btnPlayToggle = makeBtn("▶ เล่น", "#16A34A") { togglePlay() }
-        val btnAdd = makeBtn("＋ จุดแตะ", "#2563EB") { addNewMarker() }
-        val btnJoy = makeBtn("🕹️ จอย", "#7C3AED") { toggleJoyMarker() }
+        btnRecToggle = makeBtn("🔴 อัด", "#EA580C") { toggleRecord() }
+        val btnAdd = makeBtn("＋ จุด", "#2563EB") { addNewMarker() }
+        val btnJoy = makeBtn("🕹️", "#7C3AED") { toggleJoyMarker() }
+        val btnTest = makeBtn("🔍", "#0891B2") { testOcrNow() }
         val btnHide = makeBtn("👁️", "#4B5563") { toggleMarkersVisibility() }
         val btnSave = makeBtn("💾", "#D97706") {
             MacroStorage.saveProfile(this, profile)
@@ -201,8 +207,10 @@ class OverlayMacroService : Service() {
         val btnClose = makeBtn("✖", "#DC2626") { stopSelf() }
 
         btnRow.addView(btnPlayToggle)
+        btnRow.addView(btnRecToggle)
         btnRow.addView(btnAdd)
         btnRow.addView(btnJoy)
+        btnRow.addView(btnTest)
         btnRow.addView(btnHide)
         btnRow.addView(btnSave)
         btnRow.addView(btnClose)
@@ -350,7 +358,87 @@ class OverlayMacroService : Service() {
         dialog.show()
     }
 
+    private fun toggleRecord() {
+        if (isPlaying) {
+            Toast.makeText(this, "กรุณากดหยุดเล่นก่อนอัดครับ", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!MacroAccessibilityService.isEnabled()) {
+            Toast.makeText(this, "กรุณาเปิดสิทธิ์ Accessibility ก่อนอัดครับ", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (!isRecording) {
+            isRecording = true
+            profile.steps.clear()
+            recordLastTime = System.currentTimeMillis()
+            markersVisible = false
+            for (v in markerViews) v.visibility = View.GONE
+
+            // กางแผ่นใสทับหน้าจอเพื่อจับพิกัดนิ้ว แล้วส่งแตะทะลุลงเกม Roblox ให้ทันที
+            val recParams = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            )
+            val recView = View(this).apply {
+                setBackgroundColor(Color.parseColor("#0DFFFFFF"))
+                setOnTouchListener { v, ev ->
+                    if (ev.action == MotionEvent.ACTION_DOWN && isRecording) {
+                        val tx = ev.rawX
+                        val ty = ev.rawY
+                        val now = System.currentTimeMillis()
+                        val waitMs = (now - recordLastTime).coerceAtLeast(300L)
+                        recordLastTime = now
+                        profile.steps.add(TouchStep(x = tx, y = ty, delayMs = waitMs))
+                        setStatus("🔴 กำลังอัด... (${profile.steps.size} จุด)")
+
+                        // ปิดรับสัมผัสแผ่นใสชั่วคราวแล้วส่งแตะทะลุลงเกม Roblox จริง
+                        scope.launch {
+                            try {
+                                recParams.flags = recParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                                wm.updateViewLayout(v, recParams)
+                                delay(25L)
+                                MacroAccessibilityService.instance?.performTap(tx, ty, 50L)
+                                delay(90L)
+                                if (isRecording && recordOverlayView != null) {
+                                    recParams.flags = recParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+                                    wm.updateViewLayout(v, recParams)
+                                }
+                            } catch (_: Exception) {}
+                        }
+                    }
+                    true
+                }
+            }
+            wm.addView(recView, recParams)
+            recordOverlayView = recView
+
+            // ยกแถบ HUD ขึ้นมาอยู่บนสุดเหนือแผ่นอัด จะได้กดปุ่ม '⏹ หยุดอัด' ได้ตลอด
+            hudView?.let { hud ->
+                val hp = hud.layoutParams as WindowManager.LayoutParams
+                try { wm.removeView(hud) } catch (_: Exception) {}
+                wm.addView(hud, hp)
+            }
+
+            btnRecToggle?.text = "⏹ หยุดอัด"
+            (btnRecToggle?.background as? GradientDrawable)?.setColor(Color.parseColor("#DC2626"))
+            setStatus("🔴 กำลังอัดสด... แตะวางตัวในเกมได้เลย!")
+        } else {
+            isRecording = false
+            recordOverlayView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+            recordOverlayView = null
+            MacroStorage.saveProfile(this, profile)
+            btnRecToggle?.text = "🔴 อัด"
+            (btnRecToggle?.background as? GradientDrawable)?.setColor(Color.parseColor("#EA580C"))
+            setStatus("บันทึก ${profile.steps.size} จุดเรียบร้อย! กด ▶ เล่นได้เลย")
+            Toast.makeText(this, "อัดเสร็จแล้ว ${profile.steps.size} จุด!", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun togglePlay() {
+        if (isRecording) toggleRecord()
         if (isPlaying) {
             isPlaying = false
             playJob?.cancel()
@@ -409,15 +497,37 @@ class OverlayMacroService : Service() {
         acc.performTap(x, y, 55L)
     }
 
+    private fun testOcrNow() {
+        scope.launch {
+            setStatus("🔍 กำลังสแกนหน้าจอ...")
+            val bmp = withContext(Dispatchers.Default) { capture.captureBitmap() }
+            if (bmp == null) {
+                setStatus("❌ จับภาพจอไม่ได้ (ลองกดเริ่มจากหน้าหลักใหม่)")
+                return@launch
+            }
+            val words = ocr.recognizeWords(bmp)
+            val found = mutableListOf<String>()
+            for (btn in listOf("yes", "start", "next", "replay")) {
+                if (ocr.findColoredButton(bmp, words, btn) != null) found.add(btn.uppercase())
+            }
+            val hp = ocr.findHp(words)
+            val sizeTxt = "${bmp.width}x${bmp.height}"
+            bmp.recycle()
+            val foundTxt = if (found.isEmpty()) "ไม่พบปุ่ม" else found.joinToString(",")
+            val hpTxt = hp?.let { " | HP ${it.current}/${it.max}" } ?: ""
+            setStatus("🔍 $sizeTxt | เจอ: $foundTxt$hpTxt")
+        }
+    }
+
     private suspend fun walkBackwardJoystick() {
         if (!settings.useWalkBack) return
         val acc = MacroAccessibilityService.instance ?: return
-        setStatus("เดินถอยหลัง (ลากจอยลง)...")
-        acc.performSwipe(
+        setStatus("เดินถอยหลัง (ลากจอยค้าง)...")
+        acc.performJoystickHold(
             settings.joyX,
             settings.joyY,
-            settings.joyX,
-            settings.joyY + 140f,
+            0f,
+            180f,
             settings.walkBackMs.coerceIn(150L, 2000L)
         )
         delay(250L)
@@ -721,10 +831,12 @@ class OverlayMacroService : Service() {
 
     override fun onDestroy() {
         isPlaying = false
+        isRecording = false
         playJob?.cancel()
         scope.cancel()
         capture.stop()
         ocr.close()
+        recordOverlayView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
         hudView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
         joyView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
         for (v in markerViews) try { wm.removeView(v) } catch (_: Exception) {}

@@ -41,21 +41,30 @@ class MacroAccessibilityService : AccessibilityService() {
         return dispatchAsync(gesture)
     }
 
-    /** ปัด/ลากนิ้วจาก (x1, y1) ไป (x2, y2) — ใช้สำหรับลากจอยสติ๊กเดินถอยหลังแทนปุ่ม S */
-    suspend fun performSwipe(
-        x1: Float,
-        y1: Float,
-        x2: Float,
-        y2: Float,
-        durationMs: Long = 500L
+    /** ลากจอยสติ๊กไปทิศทาง (dx, dy) อย่างรวดเร็ว (80ms) แล้วกดค้างไว้ตาม holdMs เพื่อให้ตัวละครใน Roblox เดินจริง */
+    suspend fun performJoystickHold(
+        startX: Float,
+        startY: Float,
+        dx: Float,
+        dy: Float,
+        holdMs: Long = 500L
     ): Boolean {
-        val path = Path().apply {
-            moveTo(x1, y1)
-            lineTo(x2, y2)
+        val endX = startX + dx
+        val endY = startY + dy
+        val dragPath = Path().apply {
+            moveTo(startX, startY)
+            lineTo(endX, endY)
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceAtLeast(100L))
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        return dispatchAsync(gesture)
+        val dragStroke = GestureDescription.StrokeDescription(dragPath, 0L, 80L, true)
+        val ok1 = dispatchAsync(GestureDescription.Builder().addStroke(dragStroke).build())
+        if (!ok1) return false
+
+        val holdPath = Path().apply {
+            moveTo(endX, endY)
+            lineTo(endX, endY + 1f)
+        }
+        val holdStroke = dragStroke.continueStroke(holdPath, 0L, holdMs.coerceIn(120L, 2500L), false)
+        return dispatchAsync(GestureDescription.Builder().addStroke(holdStroke).build())
     }
 
     private suspend fun dispatchAsync(gesture: GestureDescription): Boolean =

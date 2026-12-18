@@ -19,22 +19,19 @@ class ScreenCaptureHelper(private val context: Context) {
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
-    private var width = 0
-    private var height = 0
+    var width = 0
+        private set
+    var height = 0
+        private set
     private var density = 0
+
+    @Volatile
+    private var lastFrame: Bitmap? = null
 
     fun start(resultCode: Int, data: Intent): Boolean {
         stop()
         val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val projection = mgr.getMediaProjection(resultCode, data) ?: return false
-
-        val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val metrics = DisplayMetrics()
-        @Suppress("DEPRECATION")
-        wm.defaultDisplay.getRealMetrics(metrics)
-        width = metrics.widthPixels
-        height = metrics.heightPixels
-        density = metrics.densityDpi
 
         projection.registerCallback(object : MediaProjection.Callback() {
             override fun onStop() {
@@ -42,56 +39,105 @@ class ScreenCaptureHelper(private val context: Context) {
             }
         }, Handler(Looper.getMainLooper()))
 
-        imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
-        virtualDisplay = projection.createVirtualDisplay(
-            "AAMacroCapture",
-            width,
-            height,
-            density,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            imageReader!!.surface,
-            null,
-            null
-        )
         mediaProjection = projection
+        ensureDisplayMatchesScreen()
         return true
     }
 
-    fun captureBitmap(): Bitmap? {
-        val reader = imageReader ?: return null
-        val image = reader.acquireLatestImage() ?: return null
-        return try {
-            val plane = image.planes[0]
-            val buffer = plane.buffer
-            val pixelStride = plane.pixelStride
-            val rowStride = plane.rowStride
-            val rowPadding = rowStride - pixelStride * width
-            val fullBmp = Bitmap.createBitmap(
-                width + rowPadding / pixelStride,
-                height,
-                Bitmap.Config.ARGB_8888
-            )
-            fullBmp.copyPixelsFromBuffer(buffer)
-            if (rowPadding == 0) {
-                fullBmp
-            } else {
-                val cropped = Bitmap.createBitmap(fullBmp, 0, 0, width, height)
-                fullBmp.recycle()
-                cropped
-            }
-        } catch (_: Exception) {
-            null
-        } finally {
-            image.close()
+    /** ปรับขนาด VirtualDisplay ด้วย resize() + setSurface() รองรับ Android 14/15 เมื่อหมุนเป็นแนวนอน */
+    @Synchronized
+    private fun ensureDisplayMatchesScreen() {
+        val proj = mediaProjection ?: return
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        wm.defaultDisplay.getRealMetrics(metrics)
+        val curW = metrics.widthPixels
+        val curH = metrics.heightPixels
+        val curD = metrics.densityDpi
+
+        if (curW == width && curH == height && virtualDisplay != null && imageReader != null) {
+            return
         }
+
+        width = curW
+        height = curH
+        density = curD
+
+        val oldReader = imageReader
+        val newReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+        imageReader = newReader
+        lastFrame?.recycle()
+        lastFrame = null
+
+        val vd = virtualDisplay
+        if (vd == null) {
+            virtualDisplay = proj.createVirtualDisplay(
+                "AAMacroCapture",
+                width,
+                height,
+                density,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                newReader.surface,
+                null,
+                null
+            )
+        } else {
+            vd.resize(width, height, density)
+            vd.surface = newReader.surface
+        }
+        try { oldReader?.close() } catch (_: Exception) {}
     }
 
+    @Synchronized
+    fun captureBitmap(): Bitmap? {
+        if (mediaProjection == null) return null
+        ensureDisplayMatchesScreen()
+        val reader = imageReader ?: return null
+        val image = reader.acquireLatestImage()
+        if (image != null) {
+            try {
+                val plane = image.planes[0]
+                val buffer = plane.buffer
+                val pixelStride = plane.pixelStride
+                val rowStride = plane.rowStride
+                val rowPadding = rowStride - pixelStride * width
+                val fullBmp = Bitmap.createBitmap(
+                    width + rowPadding / pixelStride,
+                    height,
+                    Bitmap.Config.ARGB_8888
+                )
+                fullBmp.copyPixelsFromBuffer(buffer)
+                val clean = if (rowPadding == 0) {
+                    fullBmp
+                } else {
+                    val cropped = Bitmap.createBitmap(fullBmp, 0, 0, width, height)
+                    fullBmp.recycle()
+                    cropped
+                }
+                lastFrame?.recycle()
+                lastFrame = clean
+            } catch (_: Exception) {
+                // fallback to lastFrame
+            } finally {
+                image.close()
+            }
+        }
+        val cached = lastFrame ?: return null
+        return if (!cached.isRecycled) cached.copy(Bitmap.Config.ARGB_8888, false) else null
+    }
+
+    @Synchronized
     fun stop() {
         try { virtualDisplay?.release() } catch (_: Exception) {}
         try { imageReader?.close() } catch (_: Exception) {}
         try { mediaProjection?.stop() } catch (_: Exception) {}
+        lastFrame?.recycle()
+        lastFrame = null
         virtualDisplay = null
         imageReader = null
         mediaProjection = null
+        width = 0
+        height = 0
     }
 }
