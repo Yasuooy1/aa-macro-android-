@@ -1,0 +1,733 @@
+package com.aamacro.v2
+
+import android.app.AlertDialog
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.IBinder
+import android.text.InputType
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class OverlayMacroService : Service() {
+
+    companion object {
+        const val ACTION_START = "com.aamacro.v2.START"
+        const val ACTION_STOP = "com.aamacro.v2.STOP"
+        const val EXTRA_RESULT_CODE = "result_code"
+        const val EXTRA_RESULT_DATA = "result_data"
+        private const val CHANNEL_ID = "aa_macro_channel"
+    }
+
+    private lateinit var wm: WindowManager
+    private lateinit var capture: ScreenCaptureHelper
+    private lateinit var ocr: OcrDetector
+    private lateinit var settings: MacroSettings
+    private lateinit var profile: MacroProfile
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var playJob: Job? = null
+    private var isPlaying = false
+    private var markersVisible = true
+    private var lastTapTime = 0L
+
+    // Overlay views
+    private var hudView: View? = null
+    private var hudStatusText: TextView? = null
+    private var hudStatsText: TextView? = null
+    private var hudDropText: TextView? = null
+    private var btnPlayToggle: TextView? = null
+    private val markerViews = mutableListOf<View>()
+    private var joyView: View? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        capture = ScreenCaptureHelper(this)
+        ocr = OcrDetector()
+        settings = MacroStorage.loadSettings(this)
+        profile = MacroStorage.loadProfile(this, settings.activeProfile)
+        startForegroundNotification()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        settings = MacroStorage.loadSettings(this)
+        profile = MacroStorage.loadProfile(this, settings.activeProfile)
+
+        val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, -1) ?: -1
+        val resultData = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent?.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent?.getParcelableExtra(EXTRA_RESULT_DATA)
+        }
+        if (resultCode != -1 && resultData != null) {
+            capture.start(resultCode, resultData)
+        }
+
+        if (hudView == null) {
+            createFloatingHud()
+            rebuildTargetMarkers()
+        } else {
+            updateHudStats()
+        }
+        return START_STICKY
+    }
+
+    private fun startForegroundNotification() {
+        val mgr = getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val ch = NotificationChannel(CHANNEL_ID, "AA Macro V2 Service", NotificationManager.IMPORTANCE_LOW)
+            mgr.createNotificationChannel(ch)
+        }
+        val notif = Notification.Builder(this, CHANNEL_ID)
+            .setContentTitle("AA Macro V2 (Android)")
+            .setContentText("แถบลอยมาโครกำลังทำงาน")
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(101, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        } else {
+            startForeground(101, notif)
+        }
+    }
+
+    private fun overlayParams(x: Int, y: Int): WindowManager.LayoutParams {
+        return WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            this.x = x
+            this.y = y
+        }
+    }
+
+    private fun createFloatingHud() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(18, 12, 18, 12)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#DD111827"))
+                cornerRadius = 22f
+                setStroke(2, Color.parseColor("#374151"))
+            }
+        }
+
+        hudStatusText = TextView(this).apply {
+            text = "พร้อมใช้งาน (${profile.name})"
+            setTextColor(Color.parseColor("#E5E7EB"))
+            textSize = 11f
+        }
+        hudStatsText = TextView(this).apply {
+            text = formatStatsLine()
+            setTextColor(Color.parseColor("#4ADE80"))
+            textSize = 11f
+        }
+        hudDropText = TextView(this).apply {
+            text = formatDropLine()
+            setTextColor(Color.parseColor("#FBBF24"))
+            textSize = 10f
+        }
+        root.addView(hudStatusText)
+        root.addView(hudStatsText)
+        root.addView(hudDropText)
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 8, 0, 0)
+        }
+
+        fun makeBtn(label: String, bgHex: String, onClick: () -> Unit): TextView {
+            return TextView(this).apply {
+                text = label
+                setTextColor(Color.WHITE)
+                textSize = 12f
+                setPadding(16, 8, 16, 8)
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor(bgHex))
+                    cornerRadius = 14f
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, 0, 8, 0) }
+                setOnClickListener { onClick() }
+            }
+        }
+
+        btnPlayToggle = makeBtn("▶ เล่น", "#16A34A") { togglePlay() }
+        val btnAdd = makeBtn("＋ จุดแตะ", "#2563EB") { addNewMarker() }
+        val btnJoy = makeBtn("🕹️ จอย", "#7C3AED") { toggleJoyMarker() }
+        val btnHide = makeBtn("👁️", "#4B5563") { toggleMarkersVisibility() }
+        val btnSave = makeBtn("💾", "#D97706") {
+            MacroStorage.saveProfile(this, profile)
+            MacroStorage.saveSettings(this, settings)
+            Toast.makeText(this, "บันทึก ${profile.name} (${profile.steps.size} จุด) แล้ว", Toast.LENGTH_SHORT).show()
+        }
+        val btnClose = makeBtn("✖", "#DC2626") { stopSelf() }
+
+        btnRow.addView(btnPlayToggle)
+        btnRow.addView(btnAdd)
+        btnRow.addView(btnJoy)
+        btnRow.addView(btnHide)
+        btnRow.addView(btnSave)
+        btnRow.addView(btnClose)
+        root.addView(btnRow)
+
+        val params = overlayParams(24, 48)
+        makeDraggable(root, params)
+        wm.addView(root, params)
+        hudView = root
+    }
+
+    private fun makeDraggable(view: View, params: WindowManager.LayoutParams, onMoved: ((Int, Int) -> Unit)? = null) {
+        var initX = 0
+        var initY = 0
+        var touchX = 0f
+        var touchY = 0f
+        var moved = false
+        view.setOnTouchListener { v, ev ->
+            when (ev.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    initX = params.x
+                    initY = params.y
+                    touchX = ev.rawX
+                    touchY = ev.rawY
+                    moved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (ev.rawX - touchX).toInt()
+                    val dy = (ev.rawY - touchY).toInt()
+                    if (kotlin.math.abs(dx) > 6 || kotlin.math.abs(dy) > 6) moved = true
+                    params.x = initX + dx
+                    params.y = initY + dy
+                    wm.updateViewLayout(v, params)
+                    onMoved?.invoke(params.x, params.y)
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) v.performClick()
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun addNewMarker() {
+        val step = TouchStep(x = 500f + (profile.steps.size * 30 % 300), y = 450f, delayMs = 900L)
+        profile.steps.add(step)
+        markersVisible = true
+        rebuildTargetMarkers()
+    }
+
+    private fun toggleJoyMarker() {
+        if (joyView != null) {
+            try { wm.removeView(joyView) } catch (_: Exception) {}
+            joyView = null
+            MacroStorage.saveSettings(this, settings)
+            return
+        }
+        val size = 86
+        val v = TextView(this).apply {
+            text = "🕹️"
+            gravity = Gravity.CENTER
+            textSize = 18f
+            width = size
+            height = size
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#AA7C3AED"))
+                setStroke(3, Color.WHITE)
+            }
+        }
+        val p = overlayParams((settings.joyX - size / 2).toInt(), (settings.joyY - size / 2).toInt())
+        makeDraggable(v, p) { nx, ny ->
+            settings.joyX = nx + size / 2f
+            settings.joyY = ny + size / 2f
+        }
+        wm.addView(v, p)
+        joyView = v
+        Toast.makeText(this, "ลาก 🕹️ ไปวางตรงกลางจอยเดินซ้ายล่าง แล้วกดปุ่ม 🕹️ อีกทีเพื่อซ่อน", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun toggleMarkersVisibility() {
+        markersVisible = !markersVisible
+        for (v in markerViews) {
+            v.visibility = if (markersVisible) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun rebuildTargetMarkers() {
+        for (v in markerViews) {
+            try { wm.removeView(v) } catch (_: Exception) {}
+        }
+        markerViews.clear()
+        val size = 76
+        profile.steps.forEachIndexed { idx, step ->
+            val tv = TextView(this).apply {
+                text = "${idx + 1}"
+                setTextColor(Color.WHITE)
+                textSize = 14f
+                gravity = Gravity.CENTER
+                width = size
+                height = size
+                visibility = if (markersVisible) View.VISIBLE else View.GONE
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.parseColor("#CC2563EB"))
+                    setStroke(3, Color.WHITE)
+                }
+                setOnClickListener { showEditStepDialog(idx) }
+            }
+            val p = overlayParams((step.x - size / 2).toInt(), (step.y - size / 2).toInt())
+            makeDraggable(tv, p) { nx, ny ->
+                step.x = nx + size / 2f
+                step.y = ny + size / 2f
+            }
+            wm.addView(tv, p)
+            markerViews.add(tv)
+        }
+    }
+
+    private fun showEditStepDialog(index: Int) {
+        if (index !in profile.steps.indices) return
+        val step = profile.steps[index]
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(step.delayMs.toString())
+        }
+        val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("จุดที่ ${index + 1} — เวลารอก่อนแตะ (ms)")
+            .setView(input)
+            .setPositiveButton("บันทึก") { _, _ ->
+                step.delayMs = input.text.toString().toLongOrNull()?.coerceAtLeast(250L) ?: 900L
+                MacroStorage.saveProfile(this, profile)
+            }
+            .setNegativeButton("ลบจุดนี้") { _, _ ->
+                profile.steps.removeAt(index)
+                MacroStorage.saveProfile(this, profile)
+                rebuildTargetMarkers()
+            }
+            .setNeutralButton("ยกเลิก", null)
+            .create()
+        dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+        dialog.show()
+    }
+
+    private fun togglePlay() {
+        if (isPlaying) {
+            isPlaying = false
+            playJob?.cancel()
+            playJob = null
+            btnPlayToggle?.text = "▶ เล่น"
+            (btnPlayToggle?.background as? GradientDrawable)?.setColor(Color.parseColor("#16A34A"))
+            setStatus("หยุดทำงาน")
+            return
+        }
+        if (!MacroAccessibilityService.isEnabled()) {
+            Toast.makeText(this, "กรุณาเปิดสิทธิ์ Accessibility ก่อนครับ", Toast.LENGTH_LONG).show()
+            return
+        }
+        // ซ่อนเป้าลอยตอนเล่นเพื่อไม่ให้บังหน้าจอเกมหรือ OCR
+        markersVisible = false
+        for (v in markerViews) v.visibility = View.GONE
+        joyView?.let {
+            try { wm.removeView(it) } catch (_: Exception) {}
+            joyView = null
+        }
+        MacroStorage.saveProfile(this, profile)
+        MacroStorage.saveSettings(this, settings)
+
+        isPlaying = true
+        btnPlayToggle?.text = "⏹ หยุด"
+        (btnPlayToggle?.background as? GradientDrawable)?.setColor(Color.parseColor("#DC2626"))
+        setStatus("กำลังฟาร์ม AFK...")
+        playJob = scope.launch { runAfkLoop() }
+    }
+
+    private fun setStatus(text: String) {
+        scope.launch(Dispatchers.Main) { hudStatusText?.text = text }
+    }
+
+    private fun updateHudStats() {
+        scope.launch(Dispatchers.Main) {
+            hudStatsText?.text = formatStatsLine()
+            hudDropText?.text = formatDropLine()
+        }
+    }
+
+    private fun formatStatsLine(): String =
+        "รอบ: ${settings.runCount} | 🎃 ${settings.totalPumpkins} | 🎫 ${settings.totalTickets}"
+
+    private fun formatDropLine(): String =
+        "✨ Page: ${settings.totalPhantomPage} | Portal: ${settings.totalZombiePortal}"
+
+    private suspend fun safeTap(x: Float, y: Float) {
+        val acc = MacroAccessibilityService.instance ?: return
+        val now = System.currentTimeMillis()
+        val gap = now - lastTapTime
+        if (lastTapTime > 0 && gap < settings.minTapGapMs) {
+            delay(settings.minTapGapMs - gap)
+        }
+        lastTapTime = System.currentTimeMillis()
+        acc.performTap(x, y, 55L)
+    }
+
+    private suspend fun walkBackwardJoystick() {
+        if (!settings.useWalkBack) return
+        val acc = MacroAccessibilityService.instance ?: return
+        setStatus("เดินถอยหลัง (ลากจอยลง)...")
+        acc.performSwipe(
+            settings.joyX,
+            settings.joyY,
+            settings.joyX,
+            settings.joyY + 140f,
+            settings.walkBackMs.coerceIn(150L, 2000L)
+        )
+        delay(250L)
+    }
+
+    private suspend fun checkAndClickStart(): Boolean {
+        val bmp = withContext(Dispatchers.Default) { capture.captureBitmap() } ?: return false
+        return try {
+            val words = ocr.recognizeWords(bmp)
+            val yesPt = ocr.findColoredButton(bmp, words, "yes")
+            if (yesPt != null) {
+                setStatus("กดปุ่ม Yes...")
+                safeTap(yesPt.x, yesPt.y)
+                val endWait = System.currentTimeMillis() + 4000L
+                while (System.currentTimeMillis() < endWait && isPlaying) {
+                    delay(350L)
+                    val bmp2 = withContext(Dispatchers.Default) { capture.captureBitmap() } ?: continue
+                    val w2 = ocr.recognizeWords(bmp2)
+                    val startPt = ocr.findColoredButton(bmp2, w2, "start")
+                    bmp2.recycle()
+                    if (startPt != null) {
+                        setStatus("กดปุ่ม Start!")
+                        safeTap(startPt.x, startPt.y)
+                        delay(500L)
+                        return true
+                    }
+                }
+                return true
+            }
+            val startPt = ocr.findColoredButton(bmp, words, "start")
+            if (startPt != null) {
+                setStatus("กดปุ่ม Start!")
+                safeTap(startPt.x, startPt.y)
+                delay(500L)
+                return true
+            }
+            false
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    private suspend fun autoBuyTextureGum(): Boolean {
+        if (!settings.useAutoBuyGum) return false
+        val bmp = withContext(Dispatchers.Default) { capture.captureBitmap() } ?: return false
+        val words = ocr.recognizeWords(bmp)
+        val buyGum = words.firstOrNull {
+            it.box.left < bmp.width * 0.30 && (it.text.lowercase().contains("gum") || it.text.lowercase().contains("buy"))
+        }
+        val shopBtn = words.firstOrNull {
+            it.box.left < bmp.width * 0.30 && (it.text.lowercase().contains("stadium") || it.text.lowercase().contains("shop"))
+        }
+        bmp.recycle()
+
+        val openWord = buyGum ?: shopBtn ?: return false
+        val closeWord = shopBtn ?: buyGum
+        val openedViaBuyGum = buyGum != null
+
+        setStatus("ยาหมด! เปิดร้านซื้อ Texture Gum...")
+        safeTap(openWord.box.centerX().toFloat(), openWord.box.centerY().toFloat())
+        delay(950L)
+
+        if (!openedViaBuyGum) {
+            val b2 = withContext(Dispatchers.Default) { capture.captureBitmap() }
+            if (b2 != null) {
+                val w2 = ocr.recognizeWords(b2)
+                val upTab = w2.filter { it.text.lowercase().replace(Regex("[^a-z]"), "") == "upgrades" }
+                    .maxByOrNull { it.box.top }
+                b2.recycle()
+                if (upTab != null) {
+                    safeTap(upTab.box.centerX().toFloat(), upTab.box.centerY().toFloat())
+                    delay(700L)
+                }
+            }
+        }
+
+        // หาการ์ด Texture Gum ในพื้นที่ร้านค้ากลางจอ
+        val b3 = withContext(Dispatchers.Default) { capture.captureBitmap() } ?: return false
+        val w3 = ocr.recognizeWords(b3)
+        val gumCard = w3.firstOrNull {
+            it.box.centerX() in (b3.width * 0.22).toInt()..(b3.width * 0.80).toInt() &&
+                (it.text.lowercase().contains("texture") || it.text.lowercase().contains("gum"))
+        }
+        b3.recycle()
+
+        var bought = false
+        if (gumCard != null) {
+            safeTap(gumCard.box.centerX().toFloat(), (gumCard.box.top - 45).coerceAtLeast(20).toFloat())
+            delay(650L)
+
+            val b4 = withContext(Dispatchers.Default) { capture.captureBitmap() }
+            if (b4 != null) {
+                val w4 = ocr.recognizeWords(b4)
+                val buyBtns = w4.filter {
+                    it.box.centerX() > b4.width * 0.25 &&
+                        it.text.lowercase().replace(Regex("[^a-z]"), "") == "buy"
+                }.sortedBy { it.box.top }
+                b4.recycle()
+                if (buyBtns.isNotEmpty()) {
+                    val qty = settings.buyGumQty.coerceIn(1, 10)
+                    if (qty >= 10 && buyBtns.size >= 2) {
+                        val btn = buyBtns.last()
+                        setStatus("กด Buy 10 Texture Gum...")
+                        safeTap(btn.box.centerX().toFloat(), btn.box.centerY().toFloat())
+                        delay(600L)
+                        bought = true
+                    } else {
+                        val btn = buyBtns.first()
+                        for (i in 1..qty) {
+                            if (!isPlaying) break
+                            setStatus("กด Buy Texture Gum ($i/$qty)...")
+                            safeTap(btn.box.centerX().toFloat(), btn.box.centerY().toFloat())
+                            delay(550L)
+                            bought = true
+                        }
+                    }
+                }
+            }
+        }
+
+        if (closeWord != null && isPlaying) {
+            safeTap(closeWord.box.centerX().toFloat(), closeWord.box.centerY().toFloat())
+            delay(700L)
+        }
+        return bought
+    }
+
+    private suspend fun handleEndScreenIfVisible(): Boolean {
+        val bmp = withContext(Dispatchers.Default) { capture.captureBitmap() } ?: return false
+        val words = ocr.recognizeWords(bmp)
+        val nextPt = ocr.findColoredButton(bmp, words, "next")
+        val replayPt = ocr.findColoredButton(bmp, words, "replay")
+
+        if (nextPt != null) {
+            // 1) Auto-Heal (+25% Max HP) ก่อนกด Next
+            if (settings.useAutoHeal) {
+                val hp = ocr.findHp(words)
+                if (hp != null && (hp.max - hp.current) >= settings.healThreshold) {
+                    val healPerClick = (hp.max / 4).coerceAtLeast(200)
+                    val clicks = ((hp.max - hp.current) / healPerClick).coerceIn(1, 4)
+                    val hx = hp.box.right + 42f
+                    val hy = hp.box.centerY().toFloat()
+                    var boughtTried = false
+                    var i = 0
+                    while (i < clicks && isPlaying) {
+                        setStatus("กดยาฮีล (${i + 1}/$clicks) | HP ${hp.current}/${hp.max}")
+                        safeTap(hx, hy)
+                        delay(600L)
+                        if (i == 0 && !boughtTried && settings.useAutoBuyGum) {
+                            val checkBmp = withContext(Dispatchers.Default) { capture.captureBitmap() }
+                            val afterHp = checkBmp?.let { ocr.findHp(ocr.recognizeWords(it)) }
+                            checkBmp?.recycle()
+                            if (afterHp != null && afterHp.current <= hp.current) {
+                                boughtTried = true
+                                if (autoBuyTextureGum()) continue else break
+                            }
+                        }
+                        i++
+                    }
+                }
+            }
+
+            // 2) อ่านฟักทอง + ตั๋วก่อนกด Next
+            val rewards = ocr.parseRewards(words, nextPt.y)
+            bmp.recycle()
+
+            setStatus("กด Next...")
+            safeTap(nextPt.x, nextPt.y)
+            delay(1500L)
+
+            // 3) สแกน Secret Drop ครบทุกป๊อปอัพ (1-5 ชิ้น) และคลิกรับของจนกว่า Replay จะขึ้น
+            val secretDrops = mutableListOf<String>()
+            var dropShot: Bitmap? = null
+            for (attempt in 0 until 5) {
+                if (!isPlaying) break
+                val b = withContext(Dispatchers.Default) { capture.captureBitmap() } ?: break
+                val w = ocr.recognizeWords(b)
+                val rep = ocr.findColoredButton(b, w, "replay")
+                if (rep != null) {
+                    b.recycle()
+                    break
+                }
+                val found = ocr.detectSecretDrops(b, w)
+                if (found.isNotEmpty()) {
+                    for (d in found) if (d !in secretDrops) secretDrops.add(d)
+                    if (dropShot == null) dropShot = b.copy(Bitmap.Config.ARGB_8888, false)
+                }
+                b.recycle()
+                safeTap(nextPt.x, (nextPt.y - 120f).coerceAtLeast(80f))
+                delay(500L)
+            }
+
+            // 4) กด Replay
+            val waitEnd = System.currentTimeMillis() + 3000L
+            while (System.currentTimeMillis() < waitEnd && isPlaying) {
+                val b = withContext(Dispatchers.Default) { capture.captureBitmap() }
+                if (b != null) {
+                    val w = ocr.recognizeWords(b)
+                    val rep = ocr.findColoredButton(b, w, "replay")
+                    b.recycle()
+                    if (rep != null) {
+                        recordRoundAndNotify(rewards, secretDrops, dropShot)
+                        dropShot?.recycle()
+                        setStatus("กด Replay!")
+                        safeTap(rep.x, rep.y)
+                        return true
+                    }
+                }
+                delay(350L)
+            }
+            dropShot?.recycle()
+            return false
+        }
+
+        if (replayPt != null) {
+            bmp.recycle()
+            recordRoundAndNotify(RewardInfo(0, 0), emptyList(), null)
+            setStatus("เจอปุ่ม Replay — กดทันที!")
+            safeTap(replayPt.x, replayPt.y)
+            return true
+        }
+
+        bmp.recycle()
+        return false
+    }
+
+    private fun recordRoundAndNotify(rewards: RewardInfo, secretDrops: List<String>, dropShot: Bitmap?) {
+        settings.runCount += 1
+        settings.totalPumpkins += rewards.pumpkins
+        settings.totalTickets += rewards.tickets
+        if ("Phantom Page" in secretDrops) settings.totalPhantomPage += 1
+        if ("Zombified Boss Portal" in secretDrops) settings.totalZombiePortal += 1
+        MacroStorage.saveSettings(this, settings)
+        updateHudStats()
+
+        val shotCopy = dropShot?.copy(Bitmap.Config.ARGB_8888, false)
+        scope.launch {
+            DiscordNotifier.sendReport(settings, rewards.pumpkins, rewards.tickets, secretDrops, shotCopy)
+            shotCopy?.recycle()
+        }
+    }
+
+    private suspend fun runAfkLoop() {
+        var justReplayed = false
+        while (scope.isActive && isPlaying) {
+            if (justReplayed) {
+                delay(settings.loopDelaySec.coerceAtLeast(1) * 1000L)
+                if (!isPlaying) break
+                walkBackwardJoystick()
+                setStatus("รอกด Yes / Start รอบใหม่...")
+                val startLimit = System.currentTimeMillis() + 60_000L
+                while (System.currentTimeMillis() < startLimit && isPlaying) {
+                    if (checkAndClickStart()) break
+                    delay(450L)
+                }
+                justReplayed = false
+            } else {
+                if (handleEndScreenIfVisible()) {
+                    justReplayed = true
+                    continue
+                }
+                checkAndClickStart()
+            }
+
+            var replayedEarly = false
+            var lastCheck = System.currentTimeMillis()
+            for ((idx, step) in profile.steps.withIndex()) {
+                if (!isPlaying) break
+                val waitEnd = System.currentTimeMillis() + step.delayMs
+                while (System.currentTimeMillis() < waitEnd && isPlaying) {
+                    if (System.currentTimeMillis() - lastCheck >= 1600L) {
+                        lastCheck = System.currentTimeMillis()
+                        if (handleEndScreenIfVisible()) {
+                            replayedEarly = true
+                            break
+                        }
+                    }
+                    delay(80L)
+                }
+                if (replayedEarly || !isPlaying) break
+                setStatus("AFK (จุด ${idx + 1}/${profile.steps.size})")
+                safeTap(step.x, step.y)
+            }
+
+            if (replayedEarly) {
+                justReplayed = true
+                continue
+            }
+
+            // เล่นครบ 1 รอบแล้ว รอจนกว่าจะจบด่านและกด Replay จริง (ไม่วนซ้ำกลางด่าน)
+            setStatus("เล่นครบแล้ว — รอจบด่าน / กด Replay...")
+            while (isPlaying) {
+                if (handleEndScreenIfVisible()) {
+                    justReplayed = true
+                    break
+                }
+                delay(700L)
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        isPlaying = false
+        playJob?.cancel()
+        scope.cancel()
+        capture.stop()
+        ocr.close()
+        hudView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+        joyView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+        for (v in markerViews) try { wm.removeView(v) } catch (_: Exception) {}
+        super.onDestroy()
+    }
+}
