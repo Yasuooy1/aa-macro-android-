@@ -15,6 +15,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
 import android.text.InputType
+import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -603,6 +604,16 @@ class OverlayMacroService : Service() {
         acc.performTap(x, y, 55L)
     }
 
+    /** แปลงพิกัดจากภาพที่ย่อ 50% กลับเป็นพิกัดหน้าจอจริงแล้วแตะ */
+    private suspend fun safeTapFromBmp(bx: Float, by: Float, bmpW: Int, bmpH: Int) {
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        wm.defaultDisplay.getRealMetrics(metrics)
+        val sx = if (bmpW > 0) metrics.widthPixels.toFloat() / bmpW.toFloat() else 1f
+        val sy = if (bmpH > 0) metrics.heightPixels.toFloat() / bmpH.toFloat() else 1f
+        safeTap(bx * sx, by * sy)
+    }
+
     /** จับภาพหน้าจอเกม (รองรับทั้ง MediaProjection และสลับไปใช้ Accessibility Screenshot บน Roblox อัตโนมัติ) */
     private suspend fun grabScreen(): Bitmap? {
         val mp = withContext(Dispatchers.Default) {
@@ -650,22 +661,26 @@ class OverlayMacroService : Service() {
 
     private suspend fun checkAndClickStart(): Boolean {
         val bmp = grabScreen() ?: return false
+        val bw = bmp.width
+        val bh = bmp.height
         return try {
             val words = ocr.recognizeWords(bmp)
             val yesPt = ocr.findColoredButton(bmp, words, "yes")
             if (yesPt != null) {
                 setStatus("กดปุ่ม Yes...")
-                safeTap(yesPt.x, yesPt.y)
+                safeTapFromBmp(yesPt.x, yesPt.y, bw, bh)
                 val endWait = System.currentTimeMillis() + 4000L
                 while (System.currentTimeMillis() < endWait && isPlaying) {
-                    delay(350L)
+                    delay(450L)
                     val bmp2 = grabScreen() ?: continue
+                    val bw2 = bmp2.width
+                    val bh2 = bmp2.height
                     val w2 = ocr.recognizeWords(bmp2)
                     val startPt = ocr.findColoredButton(bmp2, w2, "start")
                     bmp2.recycle()
                     if (startPt != null) {
                         setStatus("กดปุ่ม Start!")
-                        safeTap(startPt.x, startPt.y)
+                        safeTapFromBmp(startPt.x, startPt.y, bw2, bh2)
                         delay(500L)
                         return true
                     }
@@ -675,7 +690,7 @@ class OverlayMacroService : Service() {
             val startPt = ocr.findColoredButton(bmp, words, "start")
             if (startPt != null) {
                 setStatus("กดปุ่ม Start!")
-                safeTap(startPt.x, startPt.y)
+                safeTapFromBmp(startPt.x, startPt.y, bw, bh)
                 delay(500L)
                 return true
             }
@@ -688,12 +703,14 @@ class OverlayMacroService : Service() {
     private suspend fun autoBuyTextureGum(): Boolean {
         if (!settings.useAutoBuyGum) return false
         val bmp = grabScreen() ?: return false
+        val bw1 = bmp.width
+        val bh1 = bmp.height
         val words = ocr.recognizeWords(bmp)
         val buyGum = words.firstOrNull {
-            it.box.left < bmp.width * 0.30 && (it.text.lowercase().contains("gum") || it.text.lowercase().contains("buy"))
+            it.box.left < bw1 * 0.30 && (it.text.lowercase().contains("gum") || it.text.lowercase().contains("buy"))
         }
         val shopBtn = words.firstOrNull {
-            it.box.left < bmp.width * 0.30 && (it.text.lowercase().contains("stadium") || it.text.lowercase().contains("shop"))
+            it.box.left < bw1 * 0.30 && (it.text.lowercase().contains("stadium") || it.text.lowercase().contains("shop"))
         }
         bmp.recycle()
 
@@ -702,18 +719,20 @@ class OverlayMacroService : Service() {
         val openedViaBuyGum = buyGum != null
 
         setStatus("ยาหมด! เปิดร้านซื้อ Texture Gum...")
-        safeTap(openWord.box.centerX().toFloat(), openWord.box.centerY().toFloat())
+        safeTapFromBmp(openWord.box.centerX().toFloat(), openWord.box.centerY().toFloat(), bw1, bh1)
         delay(950L)
 
         if (!openedViaBuyGum) {
             val b2 = grabScreen()
             if (b2 != null) {
+                val bw2 = b2.width
+                val bh2 = b2.height
                 val w2 = ocr.recognizeWords(b2)
                 val upTab = w2.filter { it.text.lowercase().replace(Regex("[^a-z]"), "") == "upgrades" }
                     .maxByOrNull { it.box.top }
                 b2.recycle()
                 if (upTab != null) {
-                    safeTap(upTab.box.centerX().toFloat(), upTab.box.centerY().toFloat())
+                    safeTapFromBmp(upTab.box.centerX().toFloat(), upTab.box.centerY().toFloat(), bw2, bh2)
                     delay(700L)
                 }
             }
@@ -721,23 +740,27 @@ class OverlayMacroService : Service() {
 
         // หาการ์ด Texture Gum ในพื้นที่ร้านค้ากลางจอ
         val b3 = grabScreen() ?: return false
+        val bw3 = b3.width
+        val bh3 = b3.height
         val w3 = ocr.recognizeWords(b3)
         val gumCard = w3.firstOrNull {
-            it.box.centerX() in (b3.width * 0.22).toInt()..(b3.width * 0.80).toInt() &&
+            it.box.centerX() in (bw3 * 0.22).toInt()..(bw3 * 0.80).toInt() &&
                 (it.text.lowercase().contains("texture") || it.text.lowercase().contains("gum"))
         }
         b3.recycle()
 
         var bought = false
         if (gumCard != null) {
-            safeTap(gumCard.box.centerX().toFloat(), (gumCard.box.top - 45).coerceAtLeast(20).toFloat())
+            safeTapFromBmp(gumCard.box.centerX().toFloat(), (gumCard.box.top - bh3 * 0.04f).coerceAtLeast(10f), bw3, bh3)
             delay(650L)
 
             val b4 = grabScreen()
             if (b4 != null) {
+                val bw4 = b4.width
+                val bh4 = b4.height
                 val w4 = ocr.recognizeWords(b4)
                 val buyBtns = w4.filter {
-                    it.box.centerX() > b4.width * 0.25 &&
+                    it.box.centerX() > bw4 * 0.25 &&
                         it.text.lowercase().replace(Regex("[^a-z]"), "") == "buy"
                 }.sortedBy { it.box.top }
                 b4.recycle()
@@ -746,7 +769,7 @@ class OverlayMacroService : Service() {
                     if (qty >= 10 && buyBtns.size >= 2) {
                         val btn = buyBtns.last()
                         setStatus("กด Buy 10 Texture Gum...")
-                        safeTap(btn.box.centerX().toFloat(), btn.box.centerY().toFloat())
+                        safeTapFromBmp(btn.box.centerX().toFloat(), btn.box.centerY().toFloat(), bw4, bh4)
                         delay(600L)
                         bought = true
                     } else {
@@ -754,7 +777,7 @@ class OverlayMacroService : Service() {
                         for (i in 1..qty) {
                             if (!isPlaying) break
                             setStatus("กด Buy Texture Gum ($i/$qty)...")
-                            safeTap(btn.box.centerX().toFloat(), btn.box.centerY().toFloat())
+                            safeTapFromBmp(btn.box.centerX().toFloat(), btn.box.centerY().toFloat(), bw4, bh4)
                             delay(550L)
                             bought = true
                         }
@@ -764,7 +787,7 @@ class OverlayMacroService : Service() {
         }
 
         if (closeWord != null && isPlaying) {
-            safeTap(closeWord.box.centerX().toFloat(), closeWord.box.centerY().toFloat())
+            safeTapFromBmp(closeWord.box.centerX().toFloat(), closeWord.box.centerY().toFloat(), bw1, bh1)
             delay(700L)
         }
         return bought
@@ -772,6 +795,8 @@ class OverlayMacroService : Service() {
 
     private suspend fun handleEndScreenIfVisible(): Boolean {
         val bmp = grabScreen() ?: return false
+        val bw = bmp.width
+        val bh = bmp.height
         val words = ocr.recognizeWords(bmp)
         val nextPt = ocr.findColoredButton(bmp, words, "next")
         val replayPt = ocr.findColoredButton(bmp, words, "replay")
@@ -783,13 +808,13 @@ class OverlayMacroService : Service() {
                 if (hp != null && (hp.max - hp.current) >= settings.healThreshold) {
                     val healPerClick = (hp.max / 4).coerceAtLeast(200)
                     val clicks = ((hp.max - hp.current) / healPerClick).coerceIn(1, 4)
-                    val hx = hp.box.right + 42f
+                    val hx = hp.box.right + bw * 0.025f
                     val hy = hp.box.centerY().toFloat()
                     var boughtTried = false
                     var i = 0
                     while (i < clicks && isPlaying) {
                         setStatus("กดยาฮีล (${i + 1}/$clicks) | HP ${hp.current}/${hp.max}")
-                        safeTap(hx, hy)
+                        safeTapFromBmp(hx, hy, bw, bh)
                         delay(600L)
                         if (i == 0 && !boughtTried && settings.useAutoBuyGum) {
                             val checkBmp = grabScreen()
@@ -806,11 +831,11 @@ class OverlayMacroService : Service() {
             }
 
             // 2) อ่านฟักทอง + ตั๋วก่อนกด Next
-            val rewards = ocr.parseRewards(words, nextPt.y)
+            val rewards = ocr.parseRewards(words, nextPt.y, bh)
             bmp.recycle()
 
             setStatus("กด Next...")
-            safeTap(nextPt.x, nextPt.y)
+            safeTapFromBmp(nextPt.x, nextPt.y, bw, bh)
             delay(1500L)
 
             // 3) สแกน Secret Drop ครบทุกป๊อปอัพ (1-5 ชิ้น) และคลิกรับของจนกว่า Replay จะขึ้น
@@ -831,7 +856,7 @@ class OverlayMacroService : Service() {
                     if (dropShot == null) dropShot = b.copy(Bitmap.Config.ARGB_8888, false)
                 }
                 b.recycle()
-                safeTap(nextPt.x, (nextPt.y - 120f).coerceAtLeast(80f))
+                safeTapFromBmp(nextPt.x, (nextPt.y - bh * 0.10f).coerceAtLeast(30f), bw, bh)
                 delay(500L)
             }
 
@@ -840,6 +865,8 @@ class OverlayMacroService : Service() {
             while (System.currentTimeMillis() < waitEnd && isPlaying) {
                 val b = grabScreen()
                 if (b != null) {
+                    val rbw = b.width
+                    val rbh = b.height
                     val w = ocr.recognizeWords(b)
                     val rep = ocr.findColoredButton(b, w, "replay")
                     b.recycle()
@@ -847,11 +874,11 @@ class OverlayMacroService : Service() {
                         recordRoundAndNotify(rewards, secretDrops, dropShot)
                         dropShot?.recycle()
                         setStatus("กด Replay!")
-                        safeTap(rep.x, rep.y)
+                        safeTapFromBmp(rep.x, rep.y, rbw, rbh)
                         return true
                     }
                 }
-                delay(350L)
+                delay(400L)
             }
             dropShot?.recycle()
             return false
@@ -861,7 +888,7 @@ class OverlayMacroService : Service() {
             bmp.recycle()
             recordRoundAndNotify(RewardInfo(0, 0), emptyList(), null)
             setStatus("เจอปุ่ม Replay — กดทันที!")
-            safeTap(replayPt.x, replayPt.y)
+            safeTapFromBmp(replayPt.x, replayPt.y, bw, bh)
             return true
         }
 
@@ -914,14 +941,14 @@ class OverlayMacroService : Service() {
                     if (!isPlaying) break
                     val waitEnd = System.currentTimeMillis() + step.delayMs
                     while (System.currentTimeMillis() < waitEnd && isPlaying) {
-                        if (System.currentTimeMillis() - lastCheck >= 2500L) {
+                        if (System.currentTimeMillis() - lastCheck >= 4000L) {
                             lastCheck = System.currentTimeMillis()
                             if (handleEndScreenIfVisible()) {
                                 replayedEarly = true
                                 break
                             }
                         }
-                        delay(100L)
+                        delay(120L)
                     }
                     if (replayedEarly || !isPlaying) break
                     setStatus("AFK (จุด ${idx + 1}/${profile.steps.size})")
@@ -940,7 +967,7 @@ class OverlayMacroService : Service() {
                         justReplayed = true
                         break
                     }
-                    delay(1200L)
+                    delay(2000L)
                 }
             } catch (e: CancellationException) {
                 throw e

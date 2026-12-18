@@ -23,6 +23,10 @@ class ScreenCaptureHelper(private val context: Context) {
         private set
     var height = 0
         private set
+    var screenWidth = 0
+        private set
+    var screenHeight = 0
+        private set
     private var density = 0
 
     @Volatile
@@ -55,14 +59,19 @@ class ScreenCaptureHelper(private val context: Context) {
         val curW = metrics.widthPixels
         val curH = metrics.heightPixels
         val curD = metrics.densityDpi
+        screenWidth = curW
+        screenHeight = curH
+        // ลดขนาดภาพลง 50% (ประหยัด RAM และ GPU ลง 4 เท่า ลดอาการ Android เคลียร์แอปเด้งตอนเล่น Roblox)
+        val capW = (curW / 2).coerceAtLeast(360)
+        val capH = (curH / 2).coerceAtLeast(360)
 
-        if (curW == width && curH == height && virtualDisplay != null && imageReader != null) {
+        if (capW == width && capH == height && virtualDisplay != null && imageReader != null) {
             return
         }
 
-        width = curW
-        height = curH
-        density = curD
+        width = capW
+        height = capH
+        density = (curD / 2).coerceAtLeast(120)
 
         val oldReader = imageReader
         val newReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)

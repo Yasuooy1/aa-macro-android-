@@ -87,9 +87,11 @@ class OcrDetector {
     }
 
     /** อ่านฟักทองและตั๋วจากแถวรางวัลเหนือปุ่ม Next (ข้าม +XP) */
-    fun parseRewards(words: List<OcrWord>, nextCenterY: Float): RewardInfo {
+    fun parseRewards(words: List<OcrWord>, nextCenterY: Float, bmpHeight: Int = 1080): RewardInfo {
+        val bandTop = nextCenterY - (bmpHeight * 0.22f)
+        val bandBot = nextCenterY - (bmpHeight * 0.02f)
         val band = words
-            .filter { it.box.centerY().toFloat() in (nextCenterY - 220f)..(nextCenterY - 25f) }
+            .filter { it.box.centerY().toFloat() in bandTop..bandBot }
             .sortedBy { it.box.left }
         val nums = mutableListOf<Int>()
         for (i in band.indices) {
